@@ -1,0 +1,35 @@
+{
+  "name": "production-rescue",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Autonomous multi-agent engineering rescue system: investigates production incidents, correlates evidence across Sentry/GitHub/Linear/Slack/Gmail, and safely remediates real code under an independent Guardian authorization layer.",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "rescue": "tsx src/cli/rescue.ts",
+    "demo": "tsx src/cli/rescue.ts --scenario checkout-discount-regression",
+    "gauntlet": "tsx src/cli/gauntlet.ts",
+    "demo:github": "RESCUE_USE_GH_CLI=1 RESCUE_TARGET_REPO=jsuryacodes/checkout-api-demo RESCUE_CLONE_URL=https://github.com/jsuryacodes/checkout-api-demo.git RESCUE_DETERMINISTIC=1 tsx src/cli/rescue.ts --scenario checkout-discount-regression",
+    "scenarios": "tsx src/cli/rescue.ts --list",
+    "verify": "npm run typecheck && npm run test && npm run gauntlet"
+  },
+  "dependencies": {
+    "@vercel/sandbox": "3.3.0",
+    "next": "15.5.25",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.18.1",
+    "@types/react": "19.1.13",
+    "@types/react-dom": "19.1.9",
+    "tsx": "4.20.5",
+    "typescript": "5.9.2",
+    "vitest": "3.2.4"
+  }
+}

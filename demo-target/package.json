@@ -1,0 +1,11 @@
+{
+  "name": "checkout-api",
+  "version": "2.4.0",
+  "private": true,
+  "description": "Checkout pricing service (demo target for Production Rescue).",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "repro": "node repro/crash.js"
+  }
+}

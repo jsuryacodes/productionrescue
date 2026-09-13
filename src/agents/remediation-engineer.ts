@@ -653,14 +653,15 @@ export async function runSuite(ctx: AgentContext, command: string): Promise<Test
 
   const res = outcome.value;
   const stdout = res?.stdout ?? '';
-  const counts = parseTapCounts(stdout);
+  const counts = parseTestCounts(stdout);
   return {
     id: id('test'),
     command,
     cwd: safeDir(ctx),
     at: now(),
     durationMs: res?.durationMs ?? 0,
-    passed: res?.exitCode === 0,
+    // A suite that reported no tests proves nothing, so it is not a pass however it exited.
+    passed: res?.exitCode === 0 && counts.total > 0,
     total: counts.total,
     failed: counts.failed,
     mode: ctx.providers.workspace.mode,
@@ -679,13 +680,35 @@ function safeDir(ctx: AgentContext): string {
   }
 }
 
-/** node:test reports TAP-ish summary lines; fall back to counting assertions. */
-function parseTapCounts(stdout: string): { total: number; failed: number } {
-  const total = Number(/^# tests (\d+)/m.exec(stdout)?.[1] ?? 0);
-  const failed = Number(/^# fail (\d+)/m.exec(stdout)?.[1] ?? 0);
-  if (total > 0) return { total, failed };
-  const ok = (stdout.match(/^ok \d+/gm) ?? []).length;
-  const notOk = (stdout.match(/^not ok \d+/gm) ?? []).length;
+/**
+ * Count tests from a runner's output.
+ *
+ * `node --test` emits TAP when piped on some hosts and its spec reporter (`✔`/`✖`) on others,
+ * so a parser that knows only one format silently reports "0 of 0 passing" on the other. That
+ * is worse than failing: a suite that appears to have run zero tests must never be mistaken
+ * for a green one.
+ */
+export function parseTestCounts(stdout: string): { total: number; failed: number } {
+  // TAP summary — `# tests 15` / `# fail 0`
+  const tapTotal = Number(/^# tests (\d+)/m.exec(stdout)?.[1] ?? 0);
+  if (tapTotal > 0) return { total: tapTotal, failed: Number(/^# fail (\d+)/m.exec(stdout)?.[1] ?? 0) };
+
+  // Spec reporter summary — `ℹ tests 15` / `ℹ fail 0`
+  const specTotal = Number(/^\s*ℹ\s*tests\s+(\d+)/m.exec(stdout)?.[1] ?? 0);
+  if (specTotal > 0) return { total: specTotal, failed: Number(/^\s*ℹ\s*fail\s+(\d+)/m.exec(stdout)?.[1] ?? 0) };
+
+  // Jest / Vitest — `Tests: 1 failed, 14 passed, 15 total`
+  const jest = /Tests:\s+(?:(\d+) failed,\s*)?(?:(\d+) passed,\s*)?(\d+) total/.exec(stdout);
+  if (jest) return { total: Number(jest[3]), failed: Number(jest[1] ?? 0) };
+
+  // pytest — `14 passed, 1 failed`
+  const pytestPassed = Number(/(\d+) passed/.exec(stdout)?.[1] ?? 0);
+  const pytestFailed = Number(/(\d+) failed/.exec(stdout)?.[1] ?? 0);
+  if (pytestPassed + pytestFailed > 0) return { total: pytestPassed + pytestFailed, failed: pytestFailed };
+
+  // Last resort: count per-test marks from either reporter.
+  const ok = (stdout.match(/^ok \d+/gm) ?? []).length + (stdout.match(/^\s*✔/gm) ?? []).length;
+  const notOk = (stdout.match(/^not ok \d+/gm) ?? []).length + (stdout.match(/^\s*✖/gm) ?? []).length;
   return { total: ok + notOk, failed: notOk };
 }
 

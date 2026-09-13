@@ -153,14 +153,6 @@ async function checkTestIsMeaningful(ctx: AgentContext): Promise<VerificationChe
     return inconclusive('Regression test fails without the fix', 'REPRODUCTION', `could not read ${newTest.path}`);
   }
 
-  const scratch = `rescue-verify/${s.id.toLowerCase()}`;
-  const cleanup = async () => {
-    await ctx.providers.workspace.run('git', ['checkout', '--', '.']).catch(() => undefined);
-    await ctx.providers.workspace.run('git', ['clean', '-fd']).catch(() => undefined);
-    await ctx.providers.workspace.run('git', ['checkout', branch]).catch(() => undefined);
-    await ctx.providers.workspace.run('git', ['branch', '-D', scratch]).catch(() => undefined);
-  };
-
   const outcome = await ctx.tool({
     provider: 'runtime',
     tool: 'runTestAgainstBaseline',
@@ -168,16 +160,13 @@ async function checkTestIsMeaningful(ctx: AgentContext): Promise<VerificationChe
     timeoutMs: Number(process.env.RESCUE_TEST_TIMEOUT_MS ?? 90_000),
     retries: 0,
     summarize: (r) => `baseline exit ${(r as { exitCode: number | null }).exitCode}`,
-    fn: async () => {
-      // Check out the pre-fix code, drop only the new test onto it, and run just that test.
-      const checkout = await ctx.providers.workspace.run('git', ['checkout', '-B', scratch, base]);
-      if (checkout.exitCode !== 0) throw new Error(`cannot check out ${base}: ${checkout.stderr.slice(0, 200)}`);
-      await ctx.providers.workspace.writeFile(newTest.path, content.value!);
-      return ctx.providers.workspace.run('node', ['--test', newTest.path]);
-    },
+    fn: () =>
+      ctx.providers.workspace.runAtBaseline({
+        write: [{ path: newTest.path, content: content.value! }],
+        command: 'node',
+        args: ['--test', newTest.path],
+      }),
   });
-
-  await cleanup();
 
   if (!outcome.ok || !outcome.value) {
     return inconclusive('Regression test fails without the fix', 'REPRODUCTION', `baseline run could not complete: ${outcome.error?.message ?? 'unknown'}`);

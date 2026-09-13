@@ -16,6 +16,13 @@ import { buildScenario } from '@/scenarios';
  * simplified copy of the system tells you nothing about the system.
  */
 
+/**
+ * Policy for tests that are not themselves about the write allow-list. The allow-list is
+ * empty by default (a deployment is read-only until told otherwise), so tests that exercise
+ * remediation have to declare their fixture repository writable, exactly as a scenario does.
+ */
+export const TEST_POLICY: Policy = { ...DEFAULT_POLICY, writableRepos: ['acme/*', 'jsuryacodes/*'] };
+
 export function testConfig(overrides: Partial<RescueConfig> = {}): RescueConfig {
   return {
     scenarioId: 'test',
@@ -27,7 +34,7 @@ export function testConfig(overrides: Partial<RescueConfig> = {}): RescueConfig 
     reportTo: ['test@example.com'],
     testCommand: 'npm test',
     maxSteps: 60,
-    policy: DEFAULT_POLICY,
+    policy: TEST_POLICY,
     allowRemediation: true,
     ...overrides,
   };

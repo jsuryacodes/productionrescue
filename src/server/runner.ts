@@ -264,9 +264,12 @@ export async function capabilities(): Promise<{ git: boolean; node: boolean; npm
 
   let writableTmp = false;
   try {
-    const { writeFile, unlink } = await import('node:fs/promises');
+    const { mkdir, writeFile, unlink } = await import('node:fs/promises');
     const path = await import('node:path');
-    const probeFile = path.join(process.env.RESCUE_WORKSPACE_DIR ?? '/tmp', `.probe-${Date.now()}`);
+    const dir = process.env.RESCUE_WORKSPACE_DIR ?? '/tmp';
+    // The directory may not exist yet; creating it is part of what we are testing.
+    await mkdir(dir, { recursive: true });
+    const probeFile = path.join(dir, `.probe-${Date.now()}`);
     await writeFile(probeFile, 'ok');
     await unlink(probeFile);
     writableTmp = true;

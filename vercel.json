@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "buildCommand": "next build",
+  "installCommand": "npm install",
+  "functions": {
+    "src/app/api/incidents/route.ts": { "maxDuration": 300 },
+    "src/app/api/incidents/[id]/stream/route.ts": { "maxDuration": 300 }
+  }
+}

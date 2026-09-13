@@ -163,7 +163,7 @@ export async function buildScenario(
   const prepared = await providers.workspace.prepare({ repo, baseBranch });
   const logOut = await exec('git', ['log', '--format=%H%x1f%s'], prepared.dir);
   for (const line of logOut.stdout.split('\n').filter(Boolean)) {
-    const [sha, subject] = line.split('');
+    const [sha, subject] = line.split('\u001f');
     if (sha && subject) commitMap.set(subject, sha);
   }
 
@@ -187,7 +187,9 @@ export async function buildScenario(
     reportTo: overrides.reportTo ?? (process.env.RESCUE_REPORT_TO ?? 'engineering-leadership@example.com').split(',').map((s) => s.trim()),
     testCommand: process.env.RESCUE_TEST_COMMAND ?? 'npm test',
     maxSteps: state.maxSteps,
-    policy: { ...DEFAULT_POLICY, ...scenario.policy },
+    // A bundled scenario operates on its own fixture repository, so it declares that repo
+    // writable explicitly rather than inheriting the deployment-wide allow-list.
+    policy: { ...DEFAULT_POLICY, writableRepos: [repo], ...scenario.policy },
     allowRemediation: scenario.allowRemediation ?? true,
   };
 

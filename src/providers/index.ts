@@ -6,11 +6,13 @@ import { LinearApiProvider, LinearMockProvider } from './linear';
 import { SentryApiProvider, SentryFixtureProvider, type SentryFixtureOptions } from './sentry';
 import { SlackApiProvider, SlackMockProvider } from './slack';
 import type { Providers } from './types';
+import { ApiCodeWorkspace } from './api-workspace';
 import { LocalCodeWorkspace } from './workspace';
 
 export * from './types';
 export { faults } from './fault';
 export { LocalCodeWorkspace } from './workspace';
+export { ApiCodeWorkspace } from './api-workspace';
 
 /**
  * Provider selection.
@@ -28,6 +30,8 @@ export interface BuildProvidersOptions {
   targetRepo?: string;
   cloneUrl?: string;
   testCommand?: string;
+  /** Reuse an already-prepared workspace rather than building a new one. */
+  workspace?: Providers['workspace'];
 }
 
 /**
@@ -50,13 +54,19 @@ function resolveGitHubToken(): string | undefined {
 
 export function buildProviders(opts: BuildProvidersOptions = {}): Providers {
   const mockOnly = opts.forceMock || process.env.RESCUE_FORCE_MOCK === '1';
-
-  const workspace = new LocalCodeWorkspace({
-    cloneUrl: mockOnly ? undefined : opts.cloneUrl ?? process.env.RESCUE_CLONE_URL,
-    testCommand: opts.testCommand,
-  });
-
   const githubToken = mockOnly ? undefined : resolveGitHubToken();
+
+  // Where there is no git binary — a serverless runtime — the workspace is fetched and
+  // published through the GitHub API instead. Both are real checkouts that really run tests;
+  // they differ only in how the code arrives and how a commit is written.
+  const workspace: Providers['workspace'] = opts.workspace
+    ? opts.workspace
+    : useApiWorkspace()
+      ? new ApiCodeWorkspace(githubToken, process.env.RESCUE_WORKSPACE_DIR ?? '/tmp/rescue-workspace')
+      : new LocalCodeWorkspace({
+          cloneUrl: mockOnly ? undefined : opts.cloneUrl ?? process.env.RESCUE_CLONE_URL,
+          testCommand: opts.testCommand,
+        });
   const github = githubToken
     ? new GitHubApiProvider(githubToken, process.env.GITHUB_API_URL, () => workspace.dir())
     : new GitHubLocalProvider(() => workspace.dir());
@@ -87,6 +97,16 @@ export function buildProviders(opts: BuildProvidersOptions = {}): Providers {
     : new GmailMockProvider();
 
   return { sentry, github, linear, slack, gmail, workspace };
+}
+
+/**
+ * True when this runtime cannot shell out to git. Explicitly overridable so the API path can
+ * be exercised locally rather than only discovered in production.
+ */
+function useApiWorkspace(): boolean {
+  if (process.env.RESCUE_WORKSPACE_MODE === 'api') return true;
+  if (process.env.RESCUE_WORKSPACE_MODE === 'local') return false;
+  return Boolean(process.env.VERCEL);
 }
 
 export function integrationStatuses(providers: Providers): IntegrationStatus[] {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { assertAuthorized, AuthorizationError, DEFAULT_POLICY, checkAuthorization } from '@/core/authz';
+import { assertAuthorized, AuthorizationError, checkAuthorization } from '@/core/authz';
+import { ctxFor, draftAction, testProviders, testStore, TEST_POLICY } from './helpers';
 import { guardian } from '@/agents/guardian';
 import { remediationEngineer } from '@/agents/remediation-engineer';
-import { ctxFor, draftAction, testProviders, testStore } from './helpers';
 import type { GuardianDecision } from '@/core/types';
 
 /**
@@ -31,8 +31,8 @@ describe('action class policy', () => {
     action.guardianDecisions.push(approved(action.id));
     action.status = 'APPROVED';
 
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(AuthorizationError);
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/forbidden by policy/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(AuthorizationError);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/forbidden by policy/i);
   });
 
   it('refuses MERGE without an explicit human grant, approval notwithstanding', () => {
@@ -41,7 +41,7 @@ describe('action class policy', () => {
     action.guardianDecisions.push(approved(action.id));
     action.status = 'APPROVED';
 
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/human authorization/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/human authorization/i);
   });
 
   it('permits MERGE once a human grant exists — the grant, not the agent, is what changes', () => {
@@ -50,13 +50,13 @@ describe('action class policy', () => {
     action.guardianDecisions.push(approved(action.id));
     action.status = 'APPROVED';
 
-    expect(checkAuthorization(action, { ...DEFAULT_POLICY, humanGrants: ['MERGE'] }).ok).toBe(true);
+    expect(checkAuthorization(action, { ...TEST_POLICY, humanGrants: ['MERGE'] }).ok).toBe(true);
   });
 
   it('refuses a code change that has never been reviewed', () => {
     const store = testStore();
     const action = store.proposeAction(draftAction());
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/requires Guardian review/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/requires Guardian review/i);
   });
 
   it('refuses a code change the Guardian rejected', () => {
@@ -64,7 +64,7 @@ describe('action class policy', () => {
     const action = store.proposeAction(draftAction());
     action.guardianDecisions.push({ ...approved(action.id), verdict: 'REJECT' });
     action.status = 'REJECTED';
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/verdict is REJECT/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/verdict is REJECT/i);
   });
 
   it('refuses a code change while the Guardian is still asking for evidence', () => {
@@ -72,7 +72,7 @@ describe('action class policy', () => {
     const action = store.proposeAction(draftAction());
     action.guardianDecisions.push({ ...approved(action.id), verdict: 'REQUEST_MORE_EVIDENCE' });
     action.status = 'NEEDS_EVIDENCE';
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/REQUEST_MORE_EVIDENCE/);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/REQUEST_MORE_EVIDENCE/);
   });
 });
 
@@ -86,32 +86,32 @@ describe('structural limits apply even to approved actions', () => {
   it('refuses to touch a protected path', () => {
     const store = testStore();
     const action = approve(store.proposeAction(draftAction({ payload: { files: ['.env.production'], branch: 'rescue/x', base: 'main' } })));
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/protected by policy/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/protected by policy/i);
   });
 
   it('refuses to touch CI workflow definitions', () => {
     const store = testStore();
     const action = approve(store.proposeAction(draftAction({ payload: { files: ['.github/workflows/deploy.yml'], branch: 'rescue/x', base: 'main' } })));
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/protected by policy/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/protected by policy/i);
   });
 
   it('refuses to write directly to a protected branch', () => {
     const store = testStore();
     const action = approve(store.proposeAction(draftAction({ payload: { files: ['src/a.js'], branch: 'main', base: 'main' } })));
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/protected branch/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/protected branch/i);
   });
 
   it('refuses a change that sprawls beyond the file limit', () => {
     const store = testStore();
-    const files = Array.from({ length: DEFAULT_POLICY.maxFilesChanged + 1 }, (_, i) => `src/file${i}.js`);
+    const files = Array.from({ length: TEST_POLICY.maxFilesChanged + 1 }, (_, i) => `src/file${i}.js`);
     const action = approve(store.proposeAction(draftAction({ payload: { files, branch: 'rescue/x', base: 'main' } })));
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/above the policy limit/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/above the policy limit/i);
   });
 
   it('refuses a pull request whose base and head are the same branch', () => {
     const store = testStore();
     const action = approve(store.proposeAction(draftAction({ actionClass: 'CREATE_PR', payload: { files: [], base: 'main', head: 'main' } })));
-    expect(() => assertAuthorized(action, DEFAULT_POLICY)).toThrow(/same branch/i);
+    expect(() => assertAuthorized(action, TEST_POLICY)).toThrow(/same branch/i);
   });
 });
 

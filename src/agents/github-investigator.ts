@@ -230,39 +230,31 @@ async function investigateLineAge(ctx: AgentContext): Promise<AgentResult> {
   });
   const hits = hitsOutcome.value ?? [];
 
+  // Dating the expression goes through the provider, so it works identically against a local
+  // git checkout and against the GitHub API on a runtime with no git binary.
+  const targetPath = hits[0]?.path ?? guessPathFor(ctx, expression) ?? '';
   const historyOutcome = await ctx.tool({
-    provider: 'runtime',
-    tool: 'gitPickaxe',
-    input: { expression },
-    summarize: (c) => `${(c as unknown[]).length} commits changed this expression`,
-    fn: async () => {
-      const { exec } = await import('@/providers/workspace');
-      const res = await exec('git', ['log', '--reverse', '--format=%H%x1f%an%x1f%aI%x1f%s', '-S', expression, '--', '.'], ctx.providers.workspace.dir());
-      return res.stdout
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => {
-          const [sha, author, date, subject] = line.split('');
-          return { sha: sha ?? '', author: author ?? '', date: date ?? '', subject: subject ?? '' };
-        });
-    },
+    provider: 'github',
+    tool: 'findIntroducingCommit',
+    input: { repo: ctx.config.repo, path: targetPath, expression },
+    summarize: (c) => (c ? `${(c as { sha: string }).sha.slice(0, 8)}` : 'not found in the searched history'),
+    fn: () => ctx.providers.github.findIntroducingCommit(ctx.config.repo, targetPath, expression),
   });
 
-  const history = historyOutcome.value ?? [];
-  const introducing = history[0];
+  const introducing = historyOutcome.value ?? undefined;
   const evidence: Evidence[] = [];
 
   if (introducing) {
     evidence.push(
       ctx.observe({
         kind: 'FACT',
-        claim: `The expression \`${expression}\` was introduced by commit ${introducing.sha.slice(0, 8)} "${introducing.subject}" (${introducing.author}, ${introducing.date.slice(0, 10)}) and has not been changed since.`,
+        claim: `The expression \`${expression}\` was introduced by commit ${introducing.sha.slice(0, 8)} "${introducing.message}" (${introducing.author}, ${introducing.date.slice(0, 10)}) and has not been changed since.`,
         source: 'github',
         sourceType: 'pickaxe_history',
         provider: 'github',
         tool: 'gitPickaxe',
         ref: introducing.sha,
-        raw: history,
+        raw: introducing,
         confidence: 1,
         mode: ctx.providers.workspace.mode,
       }),
@@ -293,7 +285,7 @@ async function investigateLineAge(ctx: AgentContext): Promise<AgentResult> {
           type: 'CHALLENGE',
           to: 'root-cause-analyst',
           subject: `The failing expression predates the release we are blaming`,
-          body: `\`${expression}\` has been in the codebase since ${introducing.date.slice(0, 10)} (${introducing.sha.slice(0, 8)} "${introducing.subject}"), which is not in the suspect release. Any hypothesis that says the release introduced this defect is inconsistent with the history. The release is more likely to have removed something that was masking it — that is a different root cause and a different fix.`,
+          body: `\`${expression}\` has been in the codebase since ${introducing.date.slice(0, 10)} (${introducing.sha.slice(0, 8)} "${introducing.message}"), which is not in the suspect release. Any hypothesis that says the release introduced this defect is inconsistent with the history. The release is more likely to have removed something that was masking it — that is a different root cause and a different fix.`,
           refs: { evidence: evidence.map((e) => e.id) },
         });
       }
@@ -375,6 +367,15 @@ async function investigateTestCoverage(ctx: AgentContext): Promise<AgentResult> 
 }
 
 // ─────────────────────────── helpers ───────────────────────────
+
+/** The in-app file most likely to contain `expression`, from the stack trace. */
+function guessPathFor(ctx: AgentContext, expression: string): string | undefined {
+  const frames = ctx.store.state.evidence
+    .filter((e) => e.sourceType === 'stack_trace')
+    .flatMap((e) => ((e.raw as { frames?: { filename: string; contextLine?: string; inApp: boolean }[] })?.frames ?? []))
+    .filter((f) => f.inApp);
+  return frames.find((f) => f.contextLine?.includes(expression))?.filename ?? frames.at(-2)?.filename ?? frames.at(-1)?.filename;
+}
 
 function stackFramePaths(ctx: AgentContext): string[] {
   const frames = ctx.store.state.evidence

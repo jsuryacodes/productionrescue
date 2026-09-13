@@ -127,6 +127,13 @@ export interface GitHubProvider extends ProviderMeta {
   getFile(repo: string, path: string, ref?: string): Promise<RepoFile>;
   /** Text search across the repository — used to find callers of a symbol. */
   searchCode(repo: string, query: string): Promise<{ path: string; line: number; text: string }[]>;
+  /** Commits that touched a path, newest first. */
+  fileHistory(repo: string, path: string, limit?: number): Promise<GitCommit[]>;
+  /**
+   * The commit that introduced `expression` into `path` — the equivalent of `git log -S`.
+   * Returns null when the expression is absent or predates the window searched.
+   */
+  findIntroducingCommit(repo: string, path: string, expression: string): Promise<GitCommit | null>;
   listPullRequests(repo: string, state?: 'open' | 'closed' | 'all'): Promise<PullRequest[]>;
   createPullRequest(input: {
     repo: string;
@@ -218,6 +225,13 @@ export interface CodeWorkspaceProvider extends ProviderMeta {
   runTests(command?: string): Promise<CommandResult>;
   /** Run an arbitrary allow-listed command. `timeoutMs` overrides the default for slow steps like dependency installation. */
   run(command: string, args: string[], opts?: { timeoutMs?: number }): Promise<CommandResult>;
+  /**
+   * Run a command against the code as it was *before* any remediation, with `write` applied on
+   * top. This is how a new regression test is proved to genuinely fail on the unfixed code —
+   * the single check that separates "the suite is green" from "the bug is caught". The
+   * workspace is restored to its current state afterwards.
+   */
+  runAtBaseline(input: { write: { path: string; content: string }[]; command: string; args: string[]; timeoutMs?: number }): Promise<CommandResult>;
   dir(): string;
 }
 

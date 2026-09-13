@@ -3,10 +3,12 @@ import { ProviderError } from '@/core/resilience';
 /** Git Data operations publish only the validated snapshot. Target code never receives this client. */
 export class LiveGitHub {
   constructor(private readonly token: string, readonly repo: string) {
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('Invalid GitHub repository');
+    // An empty repo is allowed only as a placeholder; every API call re-validates.
+    if (repo && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('Invalid GitHub repository');
   }
 
   async api<T>(suffix: string, body?: unknown): Promise<T> {
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(this.repo)) throw new ProviderError('NOT_FOUND', 'No GitHub repository configured', 'github');
     const response = await fetch(`https://api.github.com/repos/${this.repo}${suffix}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${this.token}`, Accept: 'application/vnd.github+json',

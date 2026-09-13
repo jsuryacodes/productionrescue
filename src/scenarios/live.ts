@@ -18,6 +18,7 @@ import {
 import { LiveSignalProvider, type LiveSignalSource } from '@/providers/live-signal';
 import type { Providers } from '@/providers/types';
 import { exec, LocalCodeWorkspace } from '@/providers/workspace';
+import type { CodeWorkspaceProvider } from '@/providers/types';
 import type { SentryStackFrame } from '@/providers/types';
 import { log } from '@/core/logger';
 
@@ -108,8 +109,9 @@ export async function intakeLiveRepo(opts: LiveIntakeOptions): Promise<LiveIntak
   }
 
   // ── clone ────────────────────────────────────────────────────────────────
-  report('cloning', `Cloning ${repo.ref.full}`, `default branch ${repo.defaultBranch}`);
-  const workspace = new LocalCodeWorkspace({ cloneUrl: `${repo.ref.url}.git` });
+  report('cloning', `Fetching ${repo.ref.full}`, `default branch ${repo.defaultBranch}`);
+  // buildProviders picks a git-backed or API-backed workspace based on what this runtime has.
+  const workspace = buildProviders({ cloneUrl: `${repo.ref.url}.git` }).workspace;
   let dir: string;
   try {
     const prepared = await workspace.prepare({ repo: repo.ref.full, baseBranch: repo.defaultBranch });
@@ -118,7 +120,7 @@ export async function intakeLiveRepo(opts: LiveIntakeOptions): Promise<LiveIntak
     return { ok: false, stage: 'cloning', reason: `Could not clone ${repo.ref.full}: ${err instanceof Error ? err.message : String(err)}`, repo };
   }
 
-  const commits = await recentCommits(dir);
+  const commits = await recentCommits(workspace, dir, repo.ref.full, opts.githubToken);
 
   // ── decide how to find the incident ──────────────────────────────────────
   const mode = opts.signal ?? 'auto';
@@ -212,10 +214,9 @@ export async function intakeLiveRepo(opts: LiveIntakeOptions): Promise<LiveIntak
   faults.reset();
 
   const signalProvider = new LiveSignalProvider(source, repo, commits);
-  const providers = buildProviders({ cloneUrl: `${repo.ref.url}.git` });
-  // The workspace is already prepared and dependencies are installed; reuse it rather than
-  // cloning a second time.
-  const live: Providers = { ...providers, sentry: signalProvider, workspace };
+  // Reuse the prepared workspace rather than fetching the repository a second time.
+  const providers = buildProviders({ cloneUrl: `${repo.ref.url}.git`, workspace });
+  const live: Providers = { ...providers, sentry: signalProvider };
 
   const signal = buildSignal(source, repo);
   const severity = deriveSeverity(source, repo);
@@ -239,6 +240,8 @@ export async function intakeLiveRepo(opts: LiveIntakeOptions): Promise<LiveIntak
     reportTo: opts.reportTo?.length ? opts.reportTo : (process.env.RESCUE_REPORT_TO ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     testCommand: runner.command ?? 'npm test',
     maxSteps: state.maxSteps,
+    // Deliberately the deployment-wide allow-list: investigation is open to any public
+    // repository, but opening a pull request is not.
     policy: DEFAULT_POLICY,
     allowRemediation: opts.allowRemediation ?? true,
   };
@@ -260,7 +263,7 @@ export async function intakeLiveRepo(opts: LiveIntakeOptions): Promise<LiveIntak
  * the actual line out of the file. A frame that matches nothing in the repository is kept but
  * marked out-of-app, because "the reporter named a file we do not have" is itself a finding.
  */
-async function normaliseFrames(frames: SentryStackFrame[], workspace: LocalCodeWorkspace): Promise<SentryStackFrame[]> {
+async function normaliseFrames(frames: SentryStackFrame[], workspace: CodeWorkspaceProvider): Promise<SentryStackFrame[]> {
   const paths = await workspace.listFiles().catch(() => [] as string[]);
   const out: SentryStackFrame[] = [];
 
@@ -334,7 +337,7 @@ function bestPathMatch(reported: string, paths: string[]): string | undefined {
   return undefined;
 }
 
-async function readManifests(workspace: LocalCodeWorkspace): Promise<Record<string, string>> {
+async function readManifests(workspace: CodeWorkspaceProvider): Promise<Record<string, string>> {
   const wanted = ['package.json', 'pyproject.toml', 'setup.py', 'go.mod', 'Makefile'];
   const out: Record<string, string> = {};
   for (const file of wanted) {
@@ -344,7 +347,7 @@ async function readManifests(workspace: LocalCodeWorkspace): Promise<Record<stri
   return out;
 }
 
-async function installDependencies(workspace: LocalCodeWorkspace, runner: TestRunner): Promise<{ ok: boolean; detail: string }> {
+async function installDependencies(workspace: CodeWorkspaceProvider, runner: TestRunner): Promise<{ ok: boolean; detail: string }> {
   const attempts: string[][] =
     runner.kind === 'pytest'
       ? [['python3', '-m', 'pip', 'install', '-q', '-e', '.']]
@@ -370,17 +373,34 @@ function splitCommand(command: string): [string, string[], { timeoutMs: number }
   return [parts[0]!, parts.slice(1), { timeoutMs: TEST_TIMEOUT_MS }];
 }
 
-async function recentCommits(dir: string): Promise<{ sha: string; message: string; date: string }[]> {
-  const out = await exec('git', ['log', '-n20', '--format=%H%x1f%s%x1f%aI'], dir);
-  if (out.exitCode !== 0) return [];
-  return out.stdout
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [sha, message, date] = line.split('');
-      return { sha: sha ?? '', message: message ?? '', date: date ?? '' };
-    })
-    .filter((c) => c.sha);
+async function recentCommits(
+  workspace: CodeWorkspaceProvider,
+  dir: string,
+  repo: string,
+  token?: string,
+): Promise<{ sha: string; message: string; date: string }[]> {
+  // Prefer local git when the runtime has it; otherwise ask GitHub.
+  if (workspace instanceof LocalCodeWorkspace) {
+    const out = await exec('git', ['log', '-n20', '--format=%H%x1f%s%x1f%aI'], dir);
+    if (out.exitCode === 0) {
+      return out.stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [sha, message, date] = line.split('\u001f');
+          return { sha: sha ?? '', message: message ?? '', date: date ?? '' };
+        })
+        .filter((c) => c.sha);
+    }
+  }
+
+  const res = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=20`, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'production-rescue', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => null);
+  if (!res?.ok) return [];
+  const raw = (await res.json()) as { sha: string; commit: { message: string; author?: { date?: string } } }[];
+  return raw.map((c) => ({ sha: c.sha, message: c.commit.message.split('\n')[0] ?? '', date: c.commit.author?.date ?? '' }));
 }
 
 function incidentTitle(source: LiveSignalSource, repo: RepoFacts): string {

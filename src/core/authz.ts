@@ -24,6 +24,14 @@ export interface Policy {
   humanGrants: ActionClass[];
   /** Require an independent verification agent before an incident may be closed as resolved. */
   requireIndependentVerification: boolean;
+  /**
+   * Repositories this deployment may *write* to (`owner/name`, `owner/*`, or `*`).
+   *
+   * Reading is allowed for any public repository — that is the product. Writing is not: a
+   * publicly reachable deployment holding a write-capable token would otherwise let any visitor
+   * open pull requests against every repository that token can reach. Empty means no writes.
+   */
+  writableRepos: string[];
 }
 
 export const DEFAULT_POLICY: Policy = {
@@ -49,7 +57,20 @@ export const DEFAULT_POLICY: Policy = {
   maxChangedLines: 400,
   humanGrants: [],
   requireIndependentVerification: true,
+  writableRepos: (process.env.RESCUE_WRITABLE_REPOS ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
 };
+
+/** Does `repo` match an allow-list entry (`owner/name`, `owner/*`, or `*`)? */
+export function repoIsWritable(repo: string, policy: Policy = DEFAULT_POLICY): boolean {
+  return policy.writableRepos.some((pattern) => {
+    if (pattern === '*') return true;
+    if (pattern.endsWith('/*')) return repo.toLowerCase().startsWith(pattern.slice(0, -1).toLowerCase());
+    return pattern.toLowerCase() === repo.toLowerCase();
+  });
+}
 
 export class AuthorizationError extends Error {
   readonly code = 'AUTHORIZATION_DENIED';
@@ -125,6 +146,20 @@ export function assertAuthorized(action: ProposedAction, policy: Policy = DEFAUL
 
   // Class-specific structural checks. These apply even to an approved action: the Guardian
   // authorizes intent, the policy engine still enforces shape.
+  if (action.actionClass === 'MODIFY_CODE' || action.actionClass === 'CREATE_PR' || action.actionClass === 'MERGE') {
+    const repo = String(action.payload.repo ?? action.target.resource ?? '');
+    if (repo && !repoIsWritable(repo, policy)) {
+      throw new AuthorizationError(
+        policy.writableRepos.length === 0
+          ? `This deployment is read-only: no repository is on the write allow-list, so "${repo}" cannot be modified. Set RESCUE_WRITABLE_REPOS to permit writes.`
+          : `"${repo}" is not on this deployment's write allow-list (${policy.writableRepos.join(', ')}). Investigation is read-only for repositories that are not listed.`,
+        action.id,
+        action.actionClass,
+        requirement,
+      );
+    }
+  }
+
   if (action.actionClass === 'MODIFY_CODE' || action.actionClass === 'CREATE_PR') {
     const files = readFiles(action);
     if (files.length > policy.maxFilesChanged) {

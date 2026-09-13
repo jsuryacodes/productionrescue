@@ -11,3 +11,5 @@ next-env.d.ts
 .incidents/
 coverage/
 .DS_Store
+.vercel
+.env*

@@ -226,6 +226,23 @@ export class LocalCodeWorkspace implements CodeWorkspaceProvider {
     return this.run(bin, parts.slice(1));
   }
 
+  async runAtBaseline(input: { write: { path: string; content: string }[]; command: string; args: string[]; timeoutMs?: number }): Promise<CommandResult> {
+    const branch = await this.currentBranch();
+    const base = (await exec('git', ['rev-parse', 'HEAD~1'], this.dir())).stdout.trim() || 'HEAD';
+    const scratch = `rescue-baseline-${Date.now()}`;
+    try {
+      const checkout = await exec('git', ['checkout', '-B', scratch, base], this.dir());
+      if (checkout.exitCode !== 0) throw new ProviderError('CONFLICT', `cannot check out ${base}: ${checkout.stderr.slice(0, 200)}`);
+      for (const file of input.write) await this.writeFile(file.path, file.content);
+      return await this.run(input.command, input.args, { timeoutMs: input.timeoutMs });
+    } finally {
+      await exec('git', ['checkout', '--', '.'], this.dir()).catch(() => undefined);
+      await exec('git', ['clean', '-fd'], this.dir()).catch(() => undefined);
+      await exec('git', ['checkout', branch], this.dir()).catch(() => undefined);
+      await exec('git', ['branch', '-D', scratch], this.dir()).catch(() => undefined);
+    }
+  }
+
   async run(command: string, args: string[], opts?: { timeoutMs?: number }): Promise<CommandResult> {
     if (!ALLOWED_COMMANDS.has(command)) {
       throw new ProviderError('PERMISSION', `Command "${command}" is not on the workspace allow-list`);
@@ -236,10 +253,24 @@ export class LocalCodeWorkspace implements CodeWorkspaceProvider {
 
 // --------------------------------- helpers ---------------------------------
 
-function globToRegExp(glob: string): RegExp {
+export function globToRegExp(glob: string): RegExp {
   const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   const parts = escaped.split('**').map((p) => p.replace(/\*/g, '[^/]*'));
   return new RegExp(`^${parts.join('.*')}$`);
+}
+
+/** Every file under `root`, excluding VCS and dependency directories. */
+export async function walkFiles(root: string, rel = ''): Promise<string[]> {
+  const { readdir } = await import('node:fs/promises');
+  const out: string[] = [];
+  const entries = await readdir(path.join(root, rel), { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    const child = rel ? `${rel}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...(await walkFiles(root, child)));
+    else out.push(child);
+  }
+  return out;
 }
 
 export async function exec(command: string, args: string[], cwd: string, timeoutMs = 30_000): Promise<CommandResult> {

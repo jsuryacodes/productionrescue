@@ -63,11 +63,11 @@ export class GitHubLocalProvider implements GitHubProvider {
     if (opts?.path) args.push('--', opts.path);
     const out = await this.git(args);
     const commits = out
-      .split('')
+      .split('\u001e')
       .map((r) => r.trim())
       .filter(Boolean)
       .map((rec) => {
-        const [sha, author, date, message] = rec.split('');
+        const [sha, author, date, message] = rec.split('\u001f');
         return { sha: sha ?? '', message: message ?? '', author: author ?? '', date: date ?? '', files: [] as GitCommit['files'] };
       });
     // Attach the per-commit file list so a caller can correlate a release with touched modules.
@@ -88,7 +88,7 @@ export class GitHubLocalProvider implements GitHubProvider {
   async getCommit(_repo: string, sha: string): Promise<GitCommit & { diff: string }> {
     faults.maybeThrow('github', 'getCommit');
     const meta = await this.git(['show', '-s', '--format=%H%x1f%an%x1f%aI%x1f%B', sha], 'NOT_FOUND');
-    const [full, author, date, message] = meta.split('');
+    const [full, author, date, message] = meta.split('\u001f');
     const diff = await this.git(['show', '--format=', sha]);
     const stat = await this.git(['show', '--numstat', '--format=', sha]);
     return {
@@ -137,6 +137,20 @@ export class GitHubLocalProvider implements GitHubProvider {
         return { path: l.slice(0, idx), line: Number(l.slice(idx + 1, idx2)), text: l.slice(idx2 + 1).trim() };
       })
       .filter((h) => h.path && Number.isFinite(h.line));
+  }
+
+  async fileHistory(repo: string, path: string, limit = 20): Promise<GitCommit[]> {
+    faults.maybeThrow('github', 'fileHistory');
+    return this.listCommits(repo, { limit, path });
+  }
+
+  async findIntroducingCommit(_repo: string, path: string, expression: string): Promise<GitCommit | null> {
+    faults.maybeThrow('github', 'findIntroducingCommit');
+    const out = await this.git(['log', '--reverse', '--format=%H%x1f%an%x1f%aI%x1f%s', '-S', expression, '--', path || '.']);
+    const first = out.split('\n').filter(Boolean)[0];
+    if (!first) return null;
+    const [sha, author, date, message] = first.split('\u001f');
+    return { sha: sha ?? '', author: author ?? '', date: date ?? '', message: message ?? '', files: [] };
   }
 
   async listPullRequests(): Promise<PullRequest[]> {
@@ -301,6 +315,38 @@ export class GitHubApiProvider implements GitHubProvider {
     return r.items.map((i) => ({ path: i.path, line: 0, text: query }));
   }
 
+  async fileHistory(repo: string, path: string, limit = 20): Promise<GitCommit[]> {
+    faults.maybeThrow('github', 'fileHistory');
+    return this.listCommits(repo, { path, limit });
+  }
+
+  /**
+   * `git log -S`, over the API.
+   *
+   * Walks the commits that touched the file from newest to oldest, reading the file at each,
+   * until the expression is no longer present. The commit after that boundary is the one that
+   * introduced it. Bounded to the commits actually returned, so it reports null rather than
+   * guessing when the change predates the window.
+   */
+  async findIntroducingCommit(repo: string, path: string, expression: string): Promise<GitCommit | null> {
+    faults.maybeThrow('github', 'findIntroducingCommit');
+    const history = await this.fileHistory(repo, path, 30);
+    if (history.length === 0) return null;
+
+    let newestWithout: number | null = null;
+    for (let i = 0; i < history.length; i++) {
+      const commit = history[i]!;
+      const file = await this.getFile(repo, path, commit.sha).catch(() => null);
+      const present = file?.content.includes(expression) ?? false;
+      if (!present) {
+        newestWithout = i;
+        break;
+      }
+    }
+    if (newestWithout === null) return null; // present throughout the window
+    return history[newestWithout - 1] ?? null;
+  }
+
   async listPullRequests(repo: string, state: 'open' | 'closed' | 'all' = 'open'): Promise<PullRequest[]> {
     faults.maybeThrow('github', 'listPullRequests');
     const r = await this.api<
@@ -360,13 +406,26 @@ export class GitHubApiProvider implements GitHubProvider {
 
   async pushBranch(input: { repo: string; branch: string; workspaceDir: string; idempotencyKey: string }) {
     faults.maybeThrow('github', 'pushBranch');
+
+    // The branch may already be on the remote — the API-backed workspace publishes its commit
+    // through the Git Data API, so there is nothing left to push. Checking first also makes a
+    // retried step idempotent instead of a force-push race.
+    const existing = await this.api<{ object: { sha: string } }>(`/repos/${input.repo}/git/ref/heads/${encodeURIComponent(input.branch)}`).catch(() => null);
+    if (existing?.object?.sha) {
+      return { pushed: true, remote: `https://github.com/${input.repo}.git` };
+    }
+
     const dir = input.workspaceDir || this.workspaceDir?.() || '';
     if (!dir) throw new ProviderError('UNAVAILABLE', 'No workspace directory to push from', 'github');
+
     // The token lives only in this argv, never in the repo's stored remote config.
     const remote = `https://x-access-token:${this.token}@github.com/${input.repo}.git`;
     const res = await exec('git', ['push', '--force-with-lease', remote, `${input.branch}:${input.branch}`], dir, 120_000);
     if (res.exitCode !== 0) {
       const err = `${res.stderr}${res.stdout}`;
+      if (/ENOENT|command not found|spawn git/i.test(err)) {
+        throw new ProviderError('UNAVAILABLE', 'This runtime has no git binary and the branch was not published through the API', 'github');
+      }
       const cls = /denied|403|permission/i.test(err) ? 'PERMISSION' : /could not resolve|unable to access/i.test(err) ? 'UNAVAILABLE' : 'CONFLICT';
       throw new ProviderError(cls, `git push failed: ${redactRemote(err).slice(0, 300)}`, 'github');
     }

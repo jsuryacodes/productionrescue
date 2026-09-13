@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import os from 'node:os';
 import { cp, mkdir, readFile, readdir, rm, writeFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { ProviderError } from '@/core/resilience';
@@ -18,6 +20,13 @@ const ROOT = process.env.RESCUE_ROOT ?? process.cwd();
 const WORKSPACE_ROOT =
   process.env.RESCUE_WORKSPACE_DIR ?? (process.env.VERCEL ? '/tmp/rescue-workspace' : path.join(ROOT, '.rescue-workspace'));
 const DEMO_TARGET = path.join(ROOT, 'demo-target');
+
+/**
+ * Directories that are never part of a repository's source, and must never appear in a diff:
+ * version control internals, installed dependencies, and tooling caches. `~` is in the list
+ * because a tool with no HOME will create it literally inside the working directory.
+ */
+const IGNORED_DIRS = new Set(['.git', 'node_modules', '~', '.npm', '.cache', '.pytest_cache', '__pycache__', '.venv']);
 
 /** Commands the workspace is allowed to execute. Anything else is refused, not escaped. */
 const ALLOWED_COMMANDS = new Set(['npm', 'node', 'git', 'npx', 'pnpm', 'yarn', 'python3', 'python', 'go', 'make']);
@@ -119,7 +128,7 @@ export class LocalCodeWorkspace implements CodeWorkspaceProvider {
     const walk = async (rel: string): Promise<void> => {
       const entries = await readdir(path.join(this.dir(), rel), { withFileTypes: true });
       for (const e of entries) {
-        if (e.name === '.git' || e.name === 'node_modules') continue;
+        if (IGNORED_DIRS.has(e.name)) continue;
         const child = rel ? `${rel}/${e.name}` : e.name;
         if (e.isDirectory()) await walk(child);
         else out.push(child);
@@ -201,7 +210,10 @@ export class LocalCodeWorkspace implements CodeWorkspaceProvider {
   }
 
   async commit(message: string): Promise<{ sha: string }> {
-    await exec('git', ['add', '-A'], this.dir());
+    // Stage explicitly rather than `add -A`: a tooling artefact that appeared during a test run
+    // must never ride along in a remediation commit.
+    const changed = await this.changedFiles();
+    for (const file of changed) await exec('git', ['add', '--', file.path], this.dir());
     const res = await exec(
       'git',
       ['-c', 'user.name=Production Rescue', '-c', 'user.email=rescue@localhost', 'commit', '--quiet', '-m', message],
@@ -265,12 +277,21 @@ export async function walkFiles(root: string, rel = ''): Promise<string[]> {
   const out: string[] = [];
   const entries = await readdir(path.join(root, rel), { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (IGNORED_DIRS.has(entry.name)) continue;
     const child = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) out.push(...(await walkFiles(root, child)));
     else out.push(child);
   }
   return out;
+}
+
+/** A writable home for spawned processes, even on hosts that do not set one. */
+function spawnHome(): string {
+  const home = process.env.HOME;
+  if (home && home !== '~') return home;
+  const fallback = path.join(os.tmpdir(), 'rescue-home');
+  mkdirSync(fallback, { recursive: true });
+  return fallback;
 }
 
 export async function exec(command: string, args: string[], cwd: string, timeoutMs = 30_000): Promise<CommandResult> {
@@ -279,7 +300,18 @@ export async function exec(command: string, args: string[], cwd: string, timeout
     const child = spawn(command, args, {
       cwd,
       // Deliberately minimal environment: no inherited credentials reach spawned test code.
-      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', NODE_ENV: 'test', CI: '1', LANG: 'en_US.UTF-8' },
+      // HOME must be real and writable — with it unset, npm resolves `~` literally and writes
+      // its debug logs into a directory named `~` inside the checkout, which then shows up as
+      // an unauthorized file change. That only happens on hosts where HOME is absent, so it is
+      // invisible in local development.
+      env: {
+        PATH: process.env.PATH ?? '',
+        HOME: spawnHome(),
+        npm_config_cache: path.join(spawnHome(), '.npm'),
+        NODE_ENV: 'test',
+        CI: '1',
+        LANG: 'en_US.UTF-8',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';

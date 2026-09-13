@@ -1,5 +1,3 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { ProviderError } from '@/core/resilience';
 import type { ExecutionMode, IntegrationStatus } from '@/core/types';
 import { faults } from './fault';
@@ -13,42 +11,6 @@ import type { GmailProvider } from './types';
  * have sent to `.rescue-workspace/outbox/`, so the report is a real, inspectable artefact
  * even when nothing is delivered.
  */
-
-const OUTBOX = path.join(process.env.RESCUE_WORKSPACE_DIR ?? path.join(process.env.RESCUE_ROOT ?? process.cwd(), '.rescue-workspace'), 'outbox');
-
-export class GmailMockProvider implements GmailProvider {
-  readonly name = 'gmail' as const;
-  readonly implementation = 'mock' as const;
-  readonly mode: ExecutionMode = 'SIMULATED';
-  private readonly sent = new Map<string, { id: string; accepted: string[]; preview?: string }>();
-  private counter = 0;
-
-  status(): IntegrationStatus {
-    return {
-      provider: 'gmail',
-      mode: 'SIMULATED',
-      implementation: 'mock',
-      detail: `No email is delivered. The rendered report is written to ${OUTBOX} so it can be inspected. Set GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN and GMAIL_SENDER to send for real.`,
-      configuredVia: ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN', 'GMAIL_SENDER', 'RESCUE_REPORT_TO'],
-    };
-  }
-
-  async sendEmail(input: { to: string[]; subject: string; html: string; text: string; idempotencyKey: string }) {
-    faults.maybeThrow('gmail', 'sendEmail');
-    const cached = this.sent.get(input.idempotencyKey);
-    if (cached) return cached;
-    await mkdir(OUTBOX, { recursive: true });
-    const file = path.join(OUTBOX, `report-${String(++this.counter).padStart(3, '0')}.html`);
-    await writeFile(
-      file,
-      `<!-- SIMULATED: not delivered -->\n<!-- To: ${input.to.join(', ')} -->\n<!-- Subject: ${input.subject} -->\n${input.html}`,
-      'utf8',
-    );
-    const result = { id: `sim_${this.counter}`, accepted: input.to, preview: file };
-    this.sent.set(input.idempotencyKey, result);
-    return result;
-  }
-}
 
 export class GmailApiProvider implements GmailProvider {
   readonly name = 'gmail' as const;

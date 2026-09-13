@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import type { IntegrationStatus } from '@/core/types';
 import { GitHubApiProvider, GitHubLocalProvider } from './github';
-import { GmailApiProvider, GmailMockProvider } from './gmail';
+import { GmailApiProvider } from './gmail';
+import { FileOutboxProvider, ResendProvider } from './email';
 import { LinearApiProvider, LinearMockProvider } from './linear';
 import { SentryApiProvider, SentryFixtureProvider, type SentryFixtureOptions } from './sentry';
 import { SlackApiProvider, SlackMockProvider } from './slack';
@@ -81,20 +82,27 @@ export function buildProviders(opts: BuildProvidersOptions = {}): Providers {
   const slackToken = mockOnly ? undefined : process.env.SLACK_BOT_TOKEN;
   const slack = slackToken ? new SlackApiProvider(slackToken) : new SlackMockProvider();
 
+  // Email: Resend needs one key and works from a serverless runtime; Gmail is kept for anyone
+  // who would rather send from their own mailbox. With neither, the report is rendered to disk.
+  const resendKey = mockOnly ? undefined : process.env.RESEND_API_KEY;
+  const mailFrom = process.env.RESCUE_MAIL_FROM ?? 'Production Rescue <onboarding@resend.dev>';
   const gmailReady =
     !mockOnly &&
     process.env.GMAIL_CLIENT_ID &&
     process.env.GMAIL_CLIENT_SECRET &&
     process.env.GMAIL_REFRESH_TOKEN &&
     process.env.GMAIL_SENDER;
-  const gmail = gmailReady
-    ? new GmailApiProvider(
-        process.env.GMAIL_CLIENT_ID!,
-        process.env.GMAIL_CLIENT_SECRET!,
-        process.env.GMAIL_REFRESH_TOKEN!,
-        process.env.GMAIL_SENDER!,
-      )
-    : new GmailMockProvider();
+
+  const gmail = resendKey
+    ? new ResendProvider(resendKey, mailFrom)
+    : gmailReady
+      ? new GmailApiProvider(
+          process.env.GMAIL_CLIENT_ID!,
+          process.env.GMAIL_CLIENT_SECRET!,
+          process.env.GMAIL_REFRESH_TOKEN!,
+          process.env.GMAIL_SENDER!,
+        )
+      : new FileOutboxProvider();
 
   return { sentry, github, linear, slack, gmail, workspace };
 }
@@ -119,6 +127,6 @@ export const INTEGRATION_ENV_VARS = {
   sentry: ['SENTRY_AUTH_TOKEN', 'SENTRY_ORG', 'SENTRY_PROJECT', 'SENTRY_ISSUE_ID'],
   linear: ['LINEAR_API_KEY', 'LINEAR_TEAM_KEY'],
   slack: ['SLACK_BOT_TOKEN', 'SLACK_INCIDENT_CHANNEL'],
-  gmail: ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN', 'GMAIL_SENDER', 'RESCUE_REPORT_TO'],
+  gmail: ['RESEND_API_KEY', 'RESCUE_MAIL_FROM', 'GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN', 'GMAIL_SENDER', 'RESCUE_REPORT_TO'],
   runtime: ['RESCUE_WORKSPACE_DIR', 'RESCUE_TEST_COMMAND', 'RESCUE_FORCE_MOCK', 'RESCUE_FAULTS'],
 } as const;
